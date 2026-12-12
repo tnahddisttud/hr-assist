@@ -12,3 +12,6 @@ wheels/
 uv.lock
 .env
 resources/*
+data/*.db
+data/*.db-wal
+data/*.db-shm

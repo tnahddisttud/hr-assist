@@ -29,6 +29,18 @@ Add the following configuration to your claude_desktop_config.json file:
 
 - Run `uv init` and `uv add mcp[cli]` as per the video tutorial in the course.
 
+- Seed the SQLite database once before starting the MCP server (`data/hr_assist.db`):
+
+```bash
+uv run utils.py
+```
+
+To wipe and re-seed the database with fresh dummy data, run:
+
+```bash
+uv run utils.py --reset
+```
+
 ## Testing with MCP Inspector
 
 You can test the MCP server interactively without Claude Desktop using the MCP Inspector. Run the following command in your terminal:

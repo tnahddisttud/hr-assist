@@ -1,64 +1,114 @@
-from typing import List, Dict, Optional
 from difflib import get_close_matches
+from pathlib import Path
+from typing import Dict, List, Optional, Union
+
+from hrms.db import db_session, employee_exists, init_db, resolve_db_path
 from hrms.schemas import EmployeeCreate
 
 
 class EmployeeManager:
-    def __init__(self):
-        self.employees: Dict[str, Dict[str, str]] = {}
-        self.manager_map: Dict[str, Optional[str]] = {}
+    """SQLite-backed manager for employee records and reporting hierarchy."""
+
+    def __init__(self, db_path: Optional[Union[str, Path]] = None):
+        self.db_path = resolve_db_path(db_path)
+        init_db(self.db_path)
 
     def get_next_emp_id(self) -> str:
-        """
-        Generate the next employee ID based on the existing IDs.
-        """
-        if not self.employees:
-            return "E001"
-        max_id = max(int(eid[1:]) for eid in self.employees.keys())
-        return f"E{max_id + 1:03}"
+        """Generate the next employee ID based on existing IDs."""
+        with db_session(self.db_path) as conn:
+            rows = conn.execute("SELECT emp_id FROM employees;").fetchall()
+        numeric_ids = [
+            int(row["emp_id"][1:])
+            for row in rows
+            if row["emp_id"].startswith("E") and row["emp_id"][1:].isdigit()
+        ]
+        next_num = max(numeric_ids, default=0) + 1
+        return f"E{next_num:03d}"
 
     def add_employee(self, emp: EmployeeCreate) -> None:
-        """
-        Add a new employee via Pydantic model.
-        Raises ValueError if emp_id exists or manager_id is invalid.
-        """
-        name, manager_id = emp.name, emp.manager_id
-        if emp.emp_id in self.employees:
-            raise ValueError(f"Employee ID '{emp.emp_id}' already exists.")
-        if manager_id and manager_id not in self.employees:
-            raise ValueError(f"Manager ID '{manager_id}' does not exist.")
-        self.employees[emp.emp_id] = emp.model_dump()
-        self.manager_map[emp.emp_id] = manager_id
+        """Add a new employee and initialize their default leave balance."""
+        with db_session(self.db_path) as conn:
+            if employee_exists(conn, emp.emp_id):
+                raise ValueError(f"Employee ID '{emp.emp_id}' already exists.")
+            if emp.manager_id and not employee_exists(conn, emp.manager_id):
+                raise ValueError(f"Manager ID '{emp.manager_id}' does not exist.")
+            conn.execute(
+                """
+                INSERT INTO employees (emp_id, name, manager_id, email)
+                VALUES (?, ?, ?, ?);
+                """,
+                (emp.emp_id, emp.name, emp.manager_id, emp.email),
+            )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO leave_balances (emp_id, balance)
+                VALUES (?, 20);
+                """,
+                (emp.emp_id,),
+            )
 
     def get_manager(self, emp_id: str) -> str:
-        """
-        Return manager's ID and name, or a message if none.
-        """
-        if emp_id not in self.employees:
+        """Return manager's ID and name, or a message if none."""
+        with db_session(self.db_path) as conn:
+            row = conn.execute(
+                """
+                SELECT e.emp_id, e.manager_id, m.name AS manager_name
+                FROM employees e
+                LEFT JOIN employees m ON e.manager_id = m.emp_id
+                WHERE e.emp_id = ?;
+                """,
+                (emp_id,),
+            ).fetchone()
+        if row is None:
             raise ValueError(f"Employee ID '{emp_id}' not found.")
-        mgr_id = self.manager_map.get(emp_id)
-        if not mgr_id:
+        if not row["manager_id"]:
             return "No manager assigned."
-        mgr = self.employees[mgr_id]
-        return f"{mgr_id}: {mgr['name']}"
+        return f"{row['manager_id']}: {row['manager_name']}"
 
-    def search_employee_by_name(self, name_query: str, n: int = 5, cutoff: float = 0.6) -> List[str]:
-        matches = get_close_matches(name_query, [e["name"] for e in self.employees.values()], n=n, cutoff=cutoff)
-        return [eid for eid, data in self.employees.items() if data["name"] in matches]
+    def search_employee_by_name(
+        self, name_query: str, n: int = 5, cutoff: float = 0.6
+    ) -> List[str]:
+        """Search employees by fuzzy name match and return matching IDs."""
+        with db_session(self.db_path) as conn:
+            rows = conn.execute(
+                "SELECT emp_id, name FROM employees ORDER BY emp_id ASC;"
+            ).fetchall()
+        name_to_ids: Dict[str, List[str]] = {}
+        for row in rows:
+            name_to_ids.setdefault(row["name"], []).append(row["emp_id"])
+        matches = get_close_matches(name_query, list(name_to_ids.keys()), n=n, cutoff=cutoff)
+        results: List[str] = []
+        for match in matches:
+            results.extend(name_to_ids[match])
+        return results
 
-    def get_employee_details(self, emp_id: str) -> Dict[str, str]:
-        if emp_id not in self.employees:
+    def get_employee_details(self, emp_id: str) -> Dict[str, Optional[str]]:
+        """Return employee record fields for the given employee ID."""
+        with db_session(self.db_path) as conn:
+            row = conn.execute(
+                """
+                SELECT emp_id, name, manager_id, email
+                FROM employees
+                WHERE emp_id = ?;
+                """,
+                (emp_id,),
+            ).fetchone()
+        if row is None:
             raise ValueError(f"Employee ID '{emp_id}' not found.")
-        return self.employees[emp_id]
+        return dict(row)
 
     def get_direct_reports(self, manager_id: str) -> List[str]:
-        if manager_id not in self.employees:
-            raise ValueError(f"Manager ID '{manager_id}' not found.")
-        return [eid for eid, mgr in self.manager_map.items() if mgr == manager_id]
-
-
-if __name__ == "__main__":
-    em = EmployeeManager()
-    em.add_employee(EmployeeCreate(name="John Doe", manager_id=None))
-    em.add_employee(EmployeeCreate(name="Mama Doe", manager_id="E001"))
-    print(em.get_next_emp_id())
+        """Return employee IDs that report directly to the given manager."""
+        with db_session(self.db_path) as conn:
+            if not employee_exists(conn, manager_id):
+                raise ValueError(f"Manager ID '{manager_id}' not found.")
+            rows = conn.execute(
+                """
+                SELECT emp_id
+                FROM employees
+                WHERE manager_id = ?
+                ORDER BY emp_id ASC;
+                """,
+                (manager_id,),
+            ).fetchall()
+        return [row["emp_id"] for row in rows]

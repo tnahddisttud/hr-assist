@@ -1,20 +1,16 @@
 from hrms import *
-from typing import List, Dict, Optional
+from typing import Any, Dict, List, Optional
 from mcp.server.fastmcp import FastMCP
-
-from utils import seed_services
 
 employee_manager = EmployeeManager()
 meeting_manager = MeetingManager()
 leave_manager = LeaveManager()
 ticket_manager = TicketManager()
 
-seed_services(employee_manager, leave_manager, meeting_manager, ticket_manager)
-
 mcp = FastMCP("hr-assist")
 
 @mcp.tool()
-def add_employee(emp_name:str, manager_id:str, email:str) -> str:
+def add_employee(emp_name: str, manager_id: Optional[str] = None, email: Optional[str] = None) -> str:
     """
     Add a new employee to the HRMS system.
     :param emp_name: Employee name
@@ -31,7 +27,7 @@ def add_employee(emp_name:str, manager_id:str, email:str) -> str:
     return f"Employee {emp_name} added successfully."
 
 @mcp.tool()
-def get_employee_details(name: str) -> Dict[str, str]:
+def get_employee_details(name: str) -> Dict[str, Optional[str]]:
     """
     Get employee details by name.
     :param name: Name of the employee
@@ -71,7 +67,7 @@ def update_ticket_status(ticket_id: str, status: str) -> str:
     return ticket_manager.update_ticket_status(ticket_status_update, ticket_id)
 
 @mcp.tool()
-def list_tickets(employee_id: str, status: str) -> str:
+def list_tickets(employee_id: Optional[str] = None, status: Optional[str] = None) -> List[Dict[str, str]]:
     """
     List tickets for an employee with optional status filter.
     :param employee_id: Employee ID
@@ -99,7 +95,7 @@ def schedule_meeting(employee_id: str, meeting_datetime: datetime, topic: str) -
 
 
 @mcp.tool()
-def get_meetings(employee_id: str) -> str:
+def get_meetings(employee_id: str) -> List[Dict[str, Any]]:
     """
     Get the list of meetings scheduled for an employee.
     :param employee_id: Employee ID
